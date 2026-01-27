@@ -30,6 +30,7 @@
 #include <linux/highmem.h>
 #include <linux/spinlock.h>
 #include <linux/mutex.h>
+#include <linux/genalloc.h>
 
 struct virtio_pci_vq_info {
 	/* the actual virtqueue */
@@ -97,6 +98,12 @@ struct virtio_pci_device {
 
 	/* Whether we have vector per vq */
 	bool per_vq_vectors;
+
+	/* Device Memory Buffer (DMB) support */
+	void __iomem *dmb_mem;
+	struct gen_pool *dmb_pool;
+	struct list_head dmb_mappings;
+	spinlock_t dmb_lock;
 
 	struct virtqueue *(*setup_vq)(struct virtio_pci_device *vp_dev,
 				      struct virtio_pci_vq_info *info,

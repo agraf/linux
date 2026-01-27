@@ -378,6 +378,9 @@ static void vp_transport_features(struct virtio_device *vdev, u64 features)
 
 	if (features & BIT_ULL(VIRTIO_F_ADMIN_VQ))
 		__virtio_set_bit(vdev, VIRTIO_F_ADMIN_VQ);
+
+	if (features & BIT_ULL(VIRTIO_F_DMB))
+		__virtio_set_bit(vdev, VIRTIO_F_DMB);
 }
 
 static int __vp_check_common_size_one_feature(struct virtio_device *vdev, u32 fbit,
@@ -416,6 +419,212 @@ static int vp_check_common_size(struct virtio_device *vdev)
 	return 0;
 }
 
+static void *vp_dmb_alloc(union virtio_map map, size_t size,
+			  dma_addr_t *dma_handle, gfp_t gfp)
+{
+	struct pci_dev *pci_dev = to_pci_dev(map.dma_dev);
+	struct virtio_pci_device *vp_dev = pci_get_drvdata(pci_dev);
+	ulong addr;
+
+	if (!vp_dev || !vp_dev->dmb_pool)
+		return NULL;
+
+	size = ALIGN(size, SMP_CACHE_BYTES);
+	addr = gen_pool_alloc(vp_dev->dmb_pool, size);
+	if (!addr)
+		return NULL;
+
+	*dma_handle = addr - (ulong)vp_dev->dmb_mem;
+
+	return (void *)addr;
+}
+
+static void vp_dmb_free(union virtio_map map, size_t size, void *vaddr,
+			dma_addr_t dma_handle, ulong attrs)
+{
+	struct pci_dev *pci_dev = to_pci_dev(map.dma_dev);
+	struct virtio_pci_device *vp_dev = pci_get_drvdata(pci_dev);
+
+	if (vp_dev && vp_dev->dmb_pool && vaddr)
+		gen_pool_free(vp_dev->dmb_pool, (ulong)vaddr, size);
+}
+
+struct vp_dmb_mapping {
+	struct list_head list;
+	dma_addr_t handle;
+	void *va;
+	size_t size;
+};
+
+static dma_addr_t vp_dmb_map_page(union virtio_map map, struct page *page,
+				  ulong offset, size_t size,
+				  enum dma_data_direction dir, ulong attrs)
+{
+	struct pci_dev *pci_dev = to_pci_dev(map.dma_dev);
+	struct virtio_pci_device *vp_dev = pci_get_drvdata(pci_dev);
+	void *shmem_vaddr;
+	dma_addr_t shmem_handle;
+	struct vp_dmb_mapping *mapping;
+
+	shmem_vaddr = vp_dmb_alloc(map, size, &shmem_handle, GFP_ATOMIC);
+	if (!shmem_vaddr)
+		return DMA_MAPPING_ERROR;
+
+	mapping = kmalloc(sizeof(*mapping), GFP_ATOMIC);
+	if (!mapping) {
+		vp_dmb_free(map, size, shmem_vaddr, shmem_handle, attrs);
+		return DMA_MAPPING_ERROR;
+	}
+
+	mapping->handle = shmem_handle;
+	mapping->va = page_address(page) + offset;
+	mapping->size = size;
+
+	if (!(attrs & DMA_ATTR_SKIP_CPU_SYNC) &&
+	    (dir == DMA_TO_DEVICE || dir == DMA_BIDIRECTIONAL))
+		memcpy(shmem_vaddr, mapping->va, size);
+
+	spin_lock(&vp_dev->dmb_lock);
+	list_add(&mapping->list, &vp_dev->dmb_mappings);
+	spin_unlock(&vp_dev->dmb_lock);
+
+	return shmem_handle;
+}
+
+static int vp_dmb_peek_map(struct virtio_pci_device *vp_dev, dma_addr_t map_handle,
+			   struct vp_dmb_mapping *peek)
+{
+	struct vp_dmb_mapping *mapping, *tmp;
+	bool found = false;
+
+	spin_lock(&vp_dev->dmb_lock);
+	list_for_each_entry_safe(mapping, tmp, &vp_dev->dmb_mappings, list) {
+		if ((mapping->handle <= map_handle) &&
+		    ((mapping->handle + mapping->size) > map_handle)) {
+			/* Return a subset of a mapping if the handle is inside a map */
+			dma_addr_t diff = map_handle - mapping->handle;
+			*peek = (struct vp_dmb_mapping) {
+				.va = mapping->va + diff,
+				.handle = mapping->handle + diff,
+				.size = mapping->size - diff,
+			};
+			found = true;
+			break;
+		}
+	}
+	spin_unlock(&vp_dev->dmb_lock);
+
+	return found ? 0 : 1;
+}
+
+static struct vp_dmb_mapping *vp_dmb_pop_map(struct virtio_pci_device *vp_dev,
+					      dma_addr_t map_handle)
+{
+	struct vp_dmb_mapping *mapping, *tmp;
+	bool found = false;
+
+	spin_lock(&vp_dev->dmb_lock);
+	list_for_each_entry_safe(mapping, tmp, &vp_dev->dmb_mappings, list) {
+		if (mapping->handle == map_handle) {
+			list_del(&mapping->list);
+			found = true;
+			break;
+		}
+	}
+	spin_unlock(&vp_dev->dmb_lock);
+
+	return found ? mapping : NULL;
+}
+
+static void vp_dmb_unmap_page(union virtio_map map, dma_addr_t map_handle,
+				     size_t size, enum dma_data_direction dir,
+				     ulong attrs)
+{
+	struct pci_dev *pci_dev = to_pci_dev(map.dma_dev);
+	struct virtio_pci_device *vp_dev = pci_get_drvdata(pci_dev);
+	void *shmem_vaddr = vp_dev->dmb_mem + map_handle;
+	struct device *dev = &pci_dev->dev;
+	struct vp_dmb_mapping *mapping;
+
+	mapping = vp_dmb_pop_map(vp_dev, map_handle);
+	if (dev_WARN_ONCE(dev, !mapping, "Unmap without map of handle %lx", (long)map_handle))
+		return;
+
+	if (!(attrs & DMA_ATTR_SKIP_CPU_SYNC) &&
+	    (dir == DMA_FROM_DEVICE || dir == DMA_BIDIRECTIONAL))
+		memcpy(mapping->va, shmem_vaddr, size);
+
+	kfree(mapping);
+
+	vp_dmb_free(map, size, shmem_vaddr, map_handle, attrs);
+}
+
+static void vp_dmb_sync_single_for_cpu(union virtio_map map, dma_addr_t map_handle,
+					      size_t size, enum dma_data_direction dir)
+{
+	struct pci_dev *pci_dev = to_pci_dev(map.dma_dev);
+	struct virtio_pci_device *vp_dev = pci_get_drvdata(pci_dev);
+	void *shmem_vaddr = vp_dev->dmb_mem + map_handle;
+	struct device *dev = &pci_dev->dev;
+	struct vp_dmb_mapping mapping = {};
+	int r;
+
+	r = vp_dmb_peek_map(vp_dev, map_handle, &mapping);
+
+	if (dev_WARN_ONCE(dev, r, "CPU sync without map of handle %lx", (long)map_handle))
+		return;
+
+	if ((dir == DMA_FROM_DEVICE || dir == DMA_BIDIRECTIONAL)) {
+		memcpy(mapping.va, shmem_vaddr, size);
+	}
+}
+
+static void vp_dmb_sync_single_for_device(union virtio_map map, dma_addr_t map_handle,
+						 size_t size, enum dma_data_direction dir)
+{
+	struct pci_dev *pci_dev = to_pci_dev(map.dma_dev);
+	struct virtio_pci_device *vp_dev = pci_get_drvdata(pci_dev);
+	void *shmem_vaddr = vp_dev->dmb_mem + map_handle;
+	struct device *dev = &pci_dev->dev;
+	struct vp_dmb_mapping mapping;
+	int r;
+
+	r = vp_dmb_peek_map(vp_dev, map_handle, &mapping);
+
+	if (dev_WARN_ONCE(dev, r, "CPU sync without map of handle %lx", (long)map_handle))
+		return;
+
+	if ((dir == DMA_TO_DEVICE || dir == DMA_BIDIRECTIONAL))
+		memcpy(shmem_vaddr, mapping.va, size);
+}
+
+static bool vp_dmb_need_sync(union virtio_map map, dma_addr_t map_handle)
+{
+	return true;
+}
+
+static int vp_dmb_mapping_error(union virtio_map map, dma_addr_t map_handle)
+{
+	return dma_mapping_error(map.dma_dev, map_handle);
+}
+
+static size_t vp_dmb_max_mapping_size(union virtio_map map)
+{
+	return 1024 * 1024; /* 1 MiB */
+}
+
+static const struct virtio_map_ops vp_dmb_map_ops = {
+	.map_page = vp_dmb_map_page,
+	.unmap_page = vp_dmb_unmap_page,
+	.sync_single_for_cpu = vp_dmb_sync_single_for_cpu,
+	.sync_single_for_device = vp_dmb_sync_single_for_device,
+	.alloc = vp_dmb_alloc,
+	.free = vp_dmb_free,
+	.need_sync = vp_dmb_need_sync,
+	.mapping_error = vp_dmb_mapping_error,
+	.max_mapping_size = vp_dmb_max_mapping_size,
+};
+
 /* virtio config->finalize_features() implementation */
 static int vp_finalize_features(struct virtio_device *vdev)
 {
@@ -436,6 +645,41 @@ static int vp_finalize_features(struct virtio_device *vdev)
 
 	if (vp_check_common_size(vdev))
 		return -EINVAL;
+
+	/* Initialize Device Memory Buffer if advertised by host */
+	if (__virtio_test_bit(vdev, VIRTIO_F_DMB)) {
+		struct virtio_shm_region region;
+
+		if (!virtio_get_shm_region(vdev, &region, VIRTIO_SHMEM_ID_DMB)) {
+			dev_warn(&vdev->dev, "Failed to find DMB region");
+			return -EINVAL;
+		}
+
+		vp_dev->dmb_pool = devm_gen_pool_create(&vdev->dev, ilog2(SMP_CACHE_BYTES), -1, "virtio-shmem");
+		vp_dev->dmb_mem = devm_memremap(&vdev->dev, region.addr, region.len, MEMREMAP_WB | MEMREMAP_DEC);
+		INIT_LIST_HEAD(&vp_dev->dmb_mappings);
+		spin_lock_init(&vp_dev->dmb_lock);
+
+		if (vp_dev->dmb_pool) {
+			int ret = gen_pool_add_virt(vp_dev->dmb_pool, (ulong)vp_dev->dmb_mem,
+						    region.addr, region.len, -1);
+			if (ret != 0) {
+				dev_warn(&vdev->dev, "Failed to initialize DMB region");
+				return -EINVAL;
+			}
+
+			/* Reserve first cache line to avoid offset 0 allocations */
+			ulong reserved = gen_pool_alloc(vp_dev->dmb_pool, SMP_CACHE_BYTES);
+			if (!reserved) {
+				dev_warn(&vdev->dev, "Failed to reserve shmem offset 0");
+				return -EINVAL;
+			}
+			vdev->map = &vp_dmb_map_ops;
+			vdev->vmap.dma_dev = &vp_dev->pci_dev->dev;
+
+			dev_info(&vdev->dev, "Enabled %d bytes Virtio DMB region for %s", (int)region.len, dev_name(&vp_dev->pci_dev->dev));
+		}
+	}
 
 	vp_modern_set_extended_features(&vp_dev->mdev, vdev->features_array);
 
@@ -692,6 +936,7 @@ static struct virtqueue *setup_vq(struct virtio_pci_device *vp_dev,
 {
 
 	struct virtio_pci_modern_device *mdev = &vp_dev->mdev;
+	union virtio_map map = {.dma_dev = vp_dev->vdev.dev.parent};
 	bool (*notify)(struct virtqueue *vq);
 	struct virtqueue *vq;
 	bool is_avq;
@@ -715,10 +960,11 @@ static struct virtqueue *setup_vq(struct virtio_pci_device *vp_dev,
 	info->msix_vector = msix_vec;
 
 	/* create the vring */
-	vq = vring_create_virtqueue(index, num,
-				    SMP_CACHE_BYTES, &vp_dev->vdev,
-				    true, true, ctx,
-				    notify, callback, name);
+	if (vp_dev->dmb_pool)
+		map = vp_dev->vdev.vmap;
+
+	vq = vring_create_virtqueue_map(index, num, SMP_CACHE_BYTES, &vp_dev->vdev,
+					true, true, ctx, notify, callback, name, map);
 	if (!vq)
 		return ERR_PTR(-ENOMEM);
 
