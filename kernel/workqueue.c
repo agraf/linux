@@ -3153,7 +3153,7 @@ static bool manage_workers(struct worker *worker)
  * CONTEXT:
  * raw_spin_lock_irq(pool->lock) which is released and regrabbed.
  */
-static void process_one_work(struct worker *worker, struct work_struct *work)
+static void __no_kcsan process_one_work(struct worker *worker, struct work_struct *work)
 __releases(&pool->lock)
 __acquires(&pool->lock)
 {

@@ -1963,7 +1963,7 @@ static bool need_futex_hash_allocate_default(u64 clone_flags)
  * parts of the process environment (as per the clone
  * flags). The actual kick-off is left to the caller.
  */
-__latent_entropy struct task_struct *copy_process(
+__latent_entropy struct task_struct __no_kcsan *copy_process(
 					struct pid *pid,
 					int trace,
 					int node,

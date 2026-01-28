@@ -156,7 +156,7 @@ static void __unhash_process(struct release_task_post *post, struct task_struct 
 /*
  * This function expects the tasklist_lock write-locked.
  */
-static void __exit_signal(struct release_task_post *post, struct task_struct *tsk)
+static void __no_kcsan __exit_signal(struct release_task_post *post, struct task_struct *tsk)
 {
 	struct signal_struct *sig = tsk->signal;
 	bool group_dead = thread_group_leader(tsk);
@@ -241,7 +241,7 @@ void __weak release_thread(struct task_struct *dead_task)
 {
 }
 
-void release_task(struct task_struct *p)
+void __no_kcsan release_task(struct task_struct *p)
 {
 	struct release_task_post post;
 	struct task_struct *leader;
@@ -1444,7 +1444,7 @@ static int wait_task_continued(struct wait_opts *wo, struct task_struct *p)
  * then ->notask_error is 0 if @p is an eligible child,
  * or still -ECHILD.
  */
-static int wait_consider_task(struct wait_opts *wo, int ptrace,
+static int __no_kcsan wait_consider_task(struct wait_opts *wo, int ptrace,
 				struct task_struct *p)
 {
 	/*

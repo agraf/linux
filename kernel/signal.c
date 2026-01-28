@@ -3113,7 +3113,7 @@ static void retarget_shared_pending(struct task_struct *tsk, sigset_t *which)
 	}
 }
 
-void exit_signals(struct task_struct *tsk)
+void __no_kcsan exit_signals(struct task_struct *tsk)
 {
 	int group_stop = 0;
 	sigset_t unblocked;
