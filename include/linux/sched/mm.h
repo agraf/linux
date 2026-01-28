@@ -397,7 +397,7 @@ static inline unsigned int memalloc_nofs_save(void)
  * Always make sure that the given flags is the return value from the
  * pairing memalloc_nofs_save call.
  */
-static inline void memalloc_nofs_restore(unsigned int flags)
+static inline void __no_kcsan memalloc_nofs_restore(unsigned int flags)
 {
 	memalloc_flags_restore(flags);
 }
