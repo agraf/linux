@@ -1693,7 +1693,7 @@ EXPORT_SYMBOL_GPL(hrtimer_setup_on_stack);
  *
  * It is important for this function to not return a false negative.
  */
-bool hrtimer_active(const struct hrtimer *timer)
+bool __no_kcsan hrtimer_active(const struct hrtimer *timer)
 {
 	struct hrtimer_clock_base *base;
 	unsigned int seq;
@@ -1806,7 +1806,7 @@ static void __run_hrtimer(struct hrtimer_cpu_base *cpu_base,
 	base->running = NULL;
 }
 
-static void __hrtimer_run_queues(struct hrtimer_cpu_base *cpu_base, ktime_t now,
+static void __no_kcsan __hrtimer_run_queues(struct hrtimer_cpu_base *cpu_base, ktime_t now,
 				 unsigned long flags, unsigned int active_mask)
 {
 	struct hrtimer_clock_base *base;

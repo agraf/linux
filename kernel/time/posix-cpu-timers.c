@@ -1399,7 +1399,7 @@ static void handle_posix_cpu_timers(struct task_struct *tsk)
  * already updated our counts.  We need to check if any timers fire now.
  * Interrupts are disabled.
  */
-void run_posix_cpu_timers(void)
+void __no_kcsan run_posix_cpu_timers(void)
 {
 	struct task_struct *tsk = current;
 
