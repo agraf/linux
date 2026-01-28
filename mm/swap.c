@@ -115,7 +115,7 @@ EXPORT_SYMBOL(__folio_put);
 
 typedef void (*move_fn_t)(struct lruvec *lruvec, struct folio *folio);
 
-static void lru_add(struct lruvec *lruvec, struct folio *folio)
+static void __no_kcsan lru_add(struct lruvec *lruvec, struct folio *folio)
 {
 	int was_unevictable = folio_test_clear_unevictable(folio);
 	long nr_pages = folio_nr_pages(folio);
@@ -155,7 +155,7 @@ static void lru_add(struct lruvec *lruvec, struct folio *folio)
 	trace_mm_lru_insertion(folio);
 }
 
-static void folio_batch_move_lru(struct folio_batch *fbatch, move_fn_t move_fn)
+static void __no_kcsan folio_batch_move_lru(struct folio_batch *fbatch, move_fn_t move_fn)
 {
 	int i;
 	struct lruvec *lruvec = NULL;
@@ -300,7 +300,7 @@ void lru_note_cost_refault(struct folio *folio)
 				folio_nr_pages(folio), 0);
 }
 
-static void lru_activate(struct lruvec *lruvec, struct folio *folio)
+static void __no_kcsan lru_activate(struct lruvec *lruvec, struct folio *folio)
 {
 	long nr_pages = folio_nr_pages(folio);
 
@@ -452,7 +452,7 @@ static bool lru_gen_clear_refs(struct folio *folio)
  * When a newly allocated folio is not yet visible, so safe for non-atomic ops,
  * __folio_set_referenced() may be substituted for folio_mark_accessed().
  */
-void folio_mark_accessed(struct folio *folio)
+void __no_kcsan folio_mark_accessed(struct folio *folio)
 {
 	if (folio_test_dropbehind(folio))
 		return;

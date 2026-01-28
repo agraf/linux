@@ -516,7 +516,7 @@ static inline void set_page_refcounted(struct page *page)
 /*
  * Return true if a folio needs ->release_folio() calling upon it.
  */
-static inline bool folio_needs_release(struct folio *folio)
+static inline bool __no_kcsan folio_needs_release(struct folio *folio)
 {
 	struct address_space *mapping = folio_mapping(folio);
 

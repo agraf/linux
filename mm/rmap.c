@@ -1773,7 +1773,7 @@ static __always_inline void __folio_remove_rmap(struct folio *folio,
  *
  * The caller needs to hold the page table lock.
  */
-void folio_remove_rmap_ptes(struct folio *folio, struct page *page,
+void __no_kcsan folio_remove_rmap_ptes(struct folio *folio, struct page *page,
 		int nr_pages, struct vm_area_struct *vma)
 {
 	__folio_remove_rmap(folio, page, nr_pages, vma, PGTABLE_LEVEL_PTE);

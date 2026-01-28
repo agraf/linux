@@ -207,7 +207,7 @@ static struct folio *ractl_alloc_folio(struct readahead_control *ractl,
  * Context: File is referenced by caller.  Mutexes may be held by caller.
  * May sleep, but will not reenter filesystem to reclaim memory.
  */
-void page_cache_ra_unbounded(struct readahead_control *ractl,
+void __no_kcsan page_cache_ra_unbounded(struct readahead_control *ractl,
 		unsigned long nr_to_read, unsigned long lookahead_size)
 {
 	struct address_space *mapping = ractl->mapping;

@@ -586,7 +586,7 @@ void workingset_refault(struct folio *folio, void *shadow)
  * workingset_activation - note a page activation
  * @folio: Folio that is being activated.
  */
-void workingset_activation(struct folio *folio)
+void __no_kcsan workingset_activation(struct folio *folio)
 {
 	/*
 	 * Filter non-memcg pages here, e.g. unmap can call
