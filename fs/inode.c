@@ -2100,20 +2100,20 @@ static bool relatime_need_update(struct vfsmount *mnt, struct inode *inode,
  *
  * Returns a set of S_* flags indicating which values changed.
  */
-int inode_update_timestamps(struct inode *inode, int flags)
+int __no_kcsan inode_update_timestamps(struct inode *inode, int flags)
 {
 	int updated = 0;
 	struct timespec64 now;
 
 	if (flags & (S_MTIME|S_CTIME|S_VERSION)) {
-		struct timespec64 ctime = inode_get_ctime(inode);
-		struct timespec64 mtime = inode_get_mtime(inode);
+		struct timespec64 ctime = data_race(inode_get_ctime(inode));
+		struct timespec64 mtime = data_race(inode_get_mtime(inode));
 
 		now = inode_set_ctime_current(inode);
 		if (!timespec64_equal(&now, &ctime))
 			updated |= S_CTIME;
 		if (!timespec64_equal(&now, &mtime)) {
-			inode_set_mtime_to_ts(inode, now);
+			data_race(inode_set_mtime_to_ts(inode, now));
 			updated |= S_MTIME;
 		}
 		if (IS_I_VERSION(inode) && inode_maybe_inc_iversion(inode, updated))
@@ -2123,10 +2123,10 @@ int inode_update_timestamps(struct inode *inode, int flags)
 	}
 
 	if (flags & S_ATIME) {
-		struct timespec64 atime = inode_get_atime(inode);
+		struct timespec64 atime = data_race(inode_get_atime(inode));
 
 		if (!timespec64_equal(&now, &atime)) {
-			inode_set_atime_to_ts(inode, now);
+			data_race(inode_set_atime_to_ts(inode, now));
 			updated |= S_ATIME;
 		}
 	}
@@ -2182,7 +2182,7 @@ EXPORT_SYMBOL(inode_update_time);
  *	This function automatically handles read only file systems and media,
  *	as well as the "noatime" flag and inode specific "noatime" markers.
  */
-bool atime_needs_update(const struct path *path, struct inode *inode)
+bool __no_kcsan atime_needs_update(const struct path *path, struct inode *inode)
 {
 	struct vfsmount *mnt = path->mnt;
 	struct timespec64 now, atime;
@@ -2211,7 +2211,7 @@ bool atime_needs_update(const struct path *path, struct inode *inode)
 	if (!relatime_need_update(mnt, inode, now))
 		return false;
 
-	atime = inode_get_atime(inode);
+	atime = data_race(inode_get_atime(inode));
 	if (timespec64_equal(&atime, &now))
 		return false;
 
