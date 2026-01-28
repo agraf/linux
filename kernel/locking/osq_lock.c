@@ -90,7 +90,7 @@ osq_wait_next(struct optimistic_spin_queue *lock,
 	}
 }
 
-bool osq_lock(struct optimistic_spin_queue *lock)
+bool __no_kcsan osq_lock(struct optimistic_spin_queue *lock)
 {
 	struct optimistic_spin_node *node = this_cpu_ptr(&osq_node);
 	struct optimistic_spin_node *prev, *next;
@@ -207,7 +207,7 @@ bool osq_lock(struct optimistic_spin_queue *lock)
 	return false;
 }
 
-void osq_unlock(struct optimistic_spin_queue *lock)
+void __no_kcsan osq_unlock(struct optimistic_spin_queue *lock)
 {
 	struct optimistic_spin_node *node, *next;
 	int curr = encode_cpu(smp_processor_id());
